@@ -95,9 +95,32 @@ export default {
         const introspection = `
           query IntegrationSchema {
             __schema {
-              queryType { fields { name args { name type { kind name ofType { kind name ofType { kind name ofType { kind name } } } } } } }
-              mutationType { fields { name args { name type { kind name ofType { kind name ofType { kind name ofType { kind name } } } } } } }
-              types { name kind inputFields { name type { kind name ofType { kind name ofType { kind name ofType { kind name } } } } }
+              queryType {
+                fields {
+                  name
+                  args {
+                    name
+                    type { kind name ofType { kind name ofType { kind name ofType { kind name } } } }
+                  }
+                }
+              }
+              mutationType {
+                fields {
+                  name
+                  args {
+                    name
+                    type { kind name ofType { kind name ofType { kind name ofType { kind name } } } }
+                  }
+                }
+              }
+              types {
+                name
+                kind
+                inputFields {
+                  name
+                  type { kind name ofType { kind name ofType { kind name ofType { kind name } } } }
+                }
+              }
             }
           }
         `;
