@@ -104,7 +104,12 @@ export default {
         const result = await jobberGraphQL(token, introspection);
         if (result.errors?.length || !result.data?.__schema) {
           console.error("Jobber schema introspection failed.");
-          return json({ checked: true, schemaAvailable: false, error: "Schema inspection was not available." }, 502);
+          return json({
+            checked: true,
+            schemaAvailable: false,
+            error: "Schema inspection was not available.",
+            schemaErrors: (result.errors || []).map(error => error.message).slice(0, 5)
+          }, 502);
         }
         const schema = result.data.__schema;
         const wantedQueries = new Set(["clients", "client"]);
