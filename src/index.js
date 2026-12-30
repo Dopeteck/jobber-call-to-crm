@@ -84,6 +84,53 @@ export default {
         }
       }
 
+      if (request.method === "GET" && url.pathname === "/schema-check") {
+        // Public, rate-limited schema metadata only; no account/customer records are returned.
+        const lastCheck = await env.JOBBER_KV.get("schema:last-check");
+        if (lastCheck && Date.now() - Number(lastCheck) < 15000) {
+          return json({ checked: false, message: "Please wait before checking again." }, 429);
+        }
+        await env.JOBBER_KV.put("schema:last-check", String(Date.now()), { expirationTtl: 60 });
+        const token = await getValidAccessToken(env);
+        const introspection = `
+          query IntegrationSchema {
+            __schema {
+              queryType { fields { name args { name type { kind name ofType { kind name ofType { kind name ofType { kind name } } } } } } }
+              mutationType { fields { name args { name type { kind name ofType { kind name ofType { kind name ofType { kind name } } } } } } }
+              types { name kind inputFields { name type { kind name ofType { kind name ofType { kind name ofType { kind name } } } } }
+            }
+          }
+        `;
+        const result = await jobberGraphQL(token, introspection);
+        if (result.errors?.length || !result.data?.__schema) {
+          console.error("Jobber schema introspection failed.");
+          return json({ checked: true, schemaAvailable: false, error: "Schema inspection was not available." }, 502);
+        }
+        const schema = result.data.__schema;
+        const wantedQueries = new Set(["clients", "client"]);
+        const wantedMutations = new Set(["clientCreate", "requestCreate"]);
+        const queryFields = schema.queryType.fields.filter(field => wantedQueries.has(field.name));
+        const mutationFields = schema.mutationType.fields.filter(field => wantedMutations.has(field.name));
+        const referenced = new Set();
+        const collectNames = (type) => {
+          if (!type) return;
+          if (type.name) referenced.add(type.name);
+          if (type.ofType) collectNames(type.ofType);
+        };
+        [...queryFields, ...mutationFields].forEach(field => field.args.forEach(arg => collectNames(arg.type)));
+        const inputTypes = schema.types
+          .filter(type => referenced.has(type.name) || (type.kind === "INPUT_OBJECT" && type.inputFields))
+          .filter(type => type.kind === "INPUT_OBJECT")
+          .map(type => ({ name: type.name, fields: type.inputFields }));
+        return json({
+          checked: true,
+          schemaAvailable: true,
+          queryFields,
+          mutationFields,
+          inputTypes
+        });
+      }
+
       if (request.method === "GET" && url.pathname === "/account") {
         requireAdmin(request, env);
         const token = await getValidAccessToken(env);
