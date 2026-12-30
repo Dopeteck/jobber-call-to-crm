@@ -367,16 +367,16 @@ function normalizeLead(payload) {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     return { error: "Payload must be a JSON object." };
   }
-  const callerName = String(payload.callerName || "").trim().replace(/\\s+/g, " ");
+  const callerName = String(payload.callerName || "").trim().replace(/\s+/g, " ");
   const nameParts = callerName.split(" ").filter(Boolean);
   if (nameParts.length < 2) return { error: "callerName must include a first and last name." };
   const phoneRaw = String(payload.phone || "").trim();
-  const phone = phoneRaw ? phoneRaw.replace(/[^\\d+]/g, "") : "";
-  if (phone && (!/^\\+?\\d{7,15}$/.test(phone) || (phone.match(/\\+/g) || []).length > 1 || (phone.includes("+") && !phone.startsWith("+")))) {
+  const phone = phoneRaw ? phoneRaw.replace(/[^\d+]/g, "") : "";
+  if (phone && (!/^\+?\d{7,15}$/.test(phone) || (phone.match(/\+/g) || []).length > 1 || (phone.includes("+") && !phone.startsWith("+")))) {
     return { error: "phone must contain 7–15 digits and may start with +." };
   }
   const email = String(payload.email || "").trim().toLowerCase();
-  if (email && !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) {
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     return { error: "email is not valid." };
   }
   if (!phone && !email) return { error: "Provide at least a phone number or email address." };
