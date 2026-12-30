@@ -427,7 +427,7 @@ async function findJobberClient(accessToken, lead) {
 }
 
 function normalizePhoneForMatch(value) {
-  return String(value || "").replace(/\\D/g, "");
+  return String(value || "").replace(/\D/g, "");
 }
 
 function requireConfig(env, names) {
