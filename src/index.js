@@ -73,6 +73,7 @@ export default {
 
       return json({ error: "Not found." }, 404);
     } catch (error) {
+      if (error instanceof Response) return error;
       console.error("Worker request failed:", error?.message || "unknown error");
       return json({ error: "Request failed. Check Worker logs for details." }, 500);
     }
