@@ -7,6 +7,3 @@ workers_dev = true
 [[kv_namespaces]]
 binding = "JOBBER_KV"
 id = "d302770cd11941c78521db0865d3ac88"
-
-[vars]
-JOBBER_CLIENT_ID = "SET_IN_CLOUDFLARE_DASHBOARD"
