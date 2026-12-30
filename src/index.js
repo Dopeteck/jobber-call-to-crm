@@ -111,6 +111,7 @@ export default {
         const wantedMutations = new Set(["clientCreate", "requestCreate"]);
         const queryFields = schema.queryType.fields.filter(field => wantedQueries.has(field.name));
         const mutationFields = schema.mutationType.fields.filter(field => wantedMutations.has(field.name));
+        const typeMap = new Map(schema.types.map(type => [type.name, type]));
         const referenced = new Set();
         const collectNames = (type) => {
           if (!type) return;
@@ -118,10 +119,23 @@ export default {
           if (type.ofType) collectNames(type.ofType);
         };
         [...queryFields, ...mutationFields].forEach(field => field.args.forEach(arg => collectNames(arg.type)));
-        const inputTypes = schema.types
-          .filter(type => referenced.has(type.name) || (type.kind === "INPUT_OBJECT" && type.inputFields))
-          .filter(type => type.kind === "INPUT_OBJECT")
-          .map(type => ({ name: type.name, fields: type.inputFields }));
+        const queue = [...referenced];
+        const inputTypes = [];
+        while (queue.length) {
+          const typeName = queue.shift();
+          const type = typeMap.get(typeName);
+          if (!type || type.kind !== "INPUT_OBJECT") continue;
+          inputTypes.push({ name: type.name, fields: type.inputFields });
+          for (const field of type.inputFields || []) {
+            const before = referenced.size;
+            collectNames(field.type);
+            if (referenced.size > before) {
+              for (const name of referenced) {
+                if (!queue.includes(name) && !inputTypes.some(item => item.name === name)) queue.push(name);
+              }
+            }
+          }
+        }
         return json({
           checked: true,
           schemaAvailable: true,
