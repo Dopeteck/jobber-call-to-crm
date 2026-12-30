@@ -36,7 +36,11 @@ Set these in **Cloudflare Worker → Settings → Variables and Secrets**. Do no
 Generate independent random values for the encryption and admin keys. In PowerShell, run this twice:
 
 ```powershell
-[Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+$rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+$bytes = New-Object byte[] 32
+$rng.GetBytes($bytes)
+[Convert]::ToBase64String($bytes)
+$rng.Dispose()
 ```
 
 Use one output for `JOBBER_TOKEN_ENCRYPTION_KEY`. The other can be used as `JOBBER_ADMIN_KEY` (or generate a separate long random string). Store them only as Cloudflare secrets.
