@@ -63,6 +63,27 @@ export default {
         return htmlPage("Jobber connected", "Authorization succeeded. Your Jobber connection is stored. You can close this page.");
       }
 
+      if (request.method === "GET" && url.pathname === "/verify") {
+        // Read-only connection check. Keep the response minimal and rate-limit public checks.
+        const lastCheck = await env.JOBBER_KV.get("verify:last-check");
+        if (lastCheck && Date.now() - Number(lastCheck) < 15000) {
+          return json({ checked: false, message: "Please wait before checking again." }, 429);
+        }
+        await env.JOBBER_KV.put("verify:last-check", String(Date.now()), { expirationTtl: 60 });
+        try {
+          const token = await getValidAccessToken(env);
+          const result = await jobberGraphQL(token, `query AccountCheck { account { id name } }`);
+          if (result.errors?.length || !result.data?.account?.id) {
+            console.error("Jobber verification query returned GraphQL errors or no account.");
+            return json({ checked: true, connected: false, api: "error" }, 502);
+          }
+          return json({ checked: true, connected: true, api: "ok" });
+        } catch (error) {
+          console.error("Jobber verification failed:", error?.message || "unknown error");
+          return json({ checked: true, connected: false, api: "error" }, 502);
+        }
+      }
+
       if (request.method === "GET" && url.pathname === "/account") {
         requireAdmin(request, env);
         const token = await getValidAccessToken(env);
