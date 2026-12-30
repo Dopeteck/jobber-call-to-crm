@@ -189,6 +189,155 @@ export default {
         });
       }
 
+      if (request.method === "POST" &&
+          (url.pathname === "/webhook/call-lead/preview" || url.pathname === "/webhook/call-lead")) {
+        requireWebhook(request, env);
+        const contentLength = Number(request.headers.get("Content-Length") || 0);
+        if (contentLength > 20000) return json({ error: "Payload is too large." }, 413);
+        let payload;
+        try {
+          payload = await request.json();
+        } catch {
+          return json({ error: "Request body must be valid JSON." }, 400);
+        }
+        const lead = normalizeLead(payload);
+        if (lead.error) return json({ error: lead.error }, 422);
+
+        const token = await getValidAccessToken(env);
+        const match = await findJobberClient(token, lead);
+        if (url.pathname.endsWith("/preview")) {
+          return json({
+            valid: true,
+            matchedExistingCustomer: Boolean(match),
+            matchedBy: match?.matchedBy || null,
+            customer: match?.client ? {
+              id: match.client.id,
+              firstName: match.client.firstName,
+              lastName: match.client.lastName
+            } : null,
+            wouldCreateCustomer: !match,
+            wouldCreateRequest: true,
+            note: "Preview only. No Jobber records were created or changed."
+          });
+        }
+
+        const idempotencyKey = request.headers.get("Idempotency-Key") || lead.externalCallId;
+        if (!idempotencyKey || idempotencyKey.length < 8 || idempotencyKey.length > 128) {
+          return json({ error: "Provide an Idempotency-Key header or externalCallId between 8 and 128 characters." }, 400);
+        }
+        const keyHash = await sha256url(idempotencyKey);
+        const resultKey = `lead:result:${keyHash}`;
+        const customerKey = `lead:customer:${keyHash}`;
+        const lockKey = `lead:lock:${keyHash}`;
+        const previous = await env.JOBBER_KV.get(resultKey);
+        if (previous) return json({ ...JSON.parse(previous), idempotentReplay: true });
+        if (await env.JOBBER_KV.get(lockKey)) {
+          return json({ error: "This lead is already being processed. Retry shortly with the same idempotency key." }, 409);
+        }
+
+        await env.JOBBER_KV.put(lockKey, "1", { expirationTtl: 180 });
+        try {
+          let customerRecord = await env.JOBBER_KV.get(customerKey);
+          let customer;
+          let createdCustomer = false;
+          if (customerRecord) {
+            customer = JSON.parse(customerRecord);
+          } else if (match?.client) {
+            customer = match.client;
+          } else {
+            const clientInput = {
+              firstName: lead.firstName,
+              lastName: lead.lastName,
+              sourceAttribution: { sourceText: "AI Call Agent" }
+            };
+            if (lead.phone) {
+              clientInput.phones = [{ description: "MAIN", number: lead.phone, primary: true, smsAllowed: false }];
+            }
+            if (lead.email) {
+              clientInput.emails = [{ description: "MAIN", address: lead.email, primary: true }];
+            }
+            const created = await jobberGraphQL(token, `
+              mutation CreateCallLeadClient($input: ClientCreateInput!) {
+                clientCreate(input: $input) {
+                  client { id firstName lastName jobberWebUri }
+                  userErrors { message path }
+                }
+              }
+            `, { input: clientInput });
+            if (created.errors?.length) {
+              return json({ error: "Jobber rejected the customer creation request.", details: created.errors.map(e => e.message) }, 502);
+            }
+            const payload = created.data?.clientCreate;
+            if (payload?.userErrors?.length || !payload?.client?.id) {
+              return json({ error: "Jobber could not create the customer.", details: (payload?.userErrors || []).map(e => ({ message: e.message, path: e.path })) }, 422);
+            }
+            customer = payload.client;
+            createdCustomer = true;
+          }
+
+          await env.JOBBER_KV.put(customerKey, JSON.stringify(customer), { expirationTtl: 86400 });
+          const requestInput = {
+            clientId: customer.id,
+            title: `Call enquiry: ${lead.serviceRequested}`,
+            leadSource: "AI Call Agent",
+            requestDetails: {
+              form: {
+                sections: [{
+                  label: "Call details",
+                  items: [
+                    { label: "Service requested", answerText: lead.serviceRequested },
+                    { label: "Call outcome", answerText: lead.callOutcome },
+                    { label: "Call summary", answerText: lead.callSummary }
+                  ]
+                }]
+              }
+            }
+          };
+          const createdRequest = await jobberGraphQL(token, `
+            mutation CreateCallLeadRequest($input: RequestCreateInput!) {
+              requestCreate(input: $input) {
+                request { id title requestStatus jobberWebUri client { id } }
+                userErrors { message path }
+              }
+            }
+          `, { input: requestInput });
+          if (createdRequest.errors?.length) {
+            return json({
+              error: "Jobber rejected the service request creation.",
+              customerId: customer.id,
+              customerCreated: createdCustomer,
+              details: createdRequest.errors.map(e => e.message)
+            }, 502);
+          }
+          const requestPayload = createdRequest.data?.requestCreate;
+          if (requestPayload?.userErrors?.length || !requestPayload?.request?.id) {
+            return json({
+              error: "The customer was identified, but Jobber could not create the service request.",
+              customerId: customer.id,
+              customerCreated: createdCustomer,
+              details: (requestPayload?.userErrors || []).map(e => ({ message: e.message, path: e.path }))
+            }, 422);
+          }
+
+          const response = {
+            success: true,
+            customerCreated: createdCustomer,
+            customerId: customer.id,
+            customerUrl: customer.jobberWebUri || null,
+            requestId: requestPayload.request.id,
+            requestUrl: requestPayload.request.jobberWebUri || null,
+            requestTitle: requestPayload.request.title,
+            matchedExistingCustomer: Boolean(match?.client),
+            source: "AI Call Agent"
+          };
+          await env.JOBBER_KV.put(resultKey, JSON.stringify(response), { expirationTtl: 86400 });
+          await env.JOBBER_KV.delete(customerKey);
+          return json(response, 201);
+        } finally {
+          await env.JOBBER_KV.delete(lockKey);
+        }
+      }
+
       if (request.method === "GET" && url.pathname === "/account") {
         requireAdmin(request, env);
         const token = await getValidAccessToken(env);
@@ -205,6 +354,81 @@ export default {
     }
   }
 };
+
+function requireWebhook(request, env) {
+  requireConfig(env, ["CALL_LEAD_WEBHOOK_KEY"]);
+  const supplied = request.headers.get("Authorization") || "";
+  if (supplied !== `Bearer ${env.CALL_LEAD_WEBHOOK_KEY}`) {
+    throw new Response("Unauthorized", { status: 401 });
+  }
+}
+
+function normalizeLead(payload) {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return { error: "Payload must be a JSON object." };
+  }
+  const callerName = String(payload.callerName || "").trim().replace(/\\s+/g, " ");
+  const nameParts = callerName.split(" ").filter(Boolean);
+  if (nameParts.length < 2) return { error: "callerName must include a first and last name." };
+  const phoneRaw = String(payload.phone || "").trim();
+  const phone = phoneRaw ? phoneRaw.replace(/[^\\d+]/g, "") : "";
+  if (phone && (!/^\\+?\\d{7,15}$/.test(phone) || (phone.match(/\\+/g) || []).length > 1 || (phone.includes("+") && !phone.startsWith("+")))) {
+    return { error: "phone must contain 7–15 digits and may start with +." };
+  }
+  const email = String(payload.email || "").trim().toLowerCase();
+  if (email && !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) {
+    return { error: "email is not valid." };
+  }
+  if (!phone && !email) return { error: "Provide at least a phone number or email address." };
+  const serviceRequested = String(payload.serviceRequested || "").trim();
+  if (!serviceRequested || serviceRequested.length > 300) return { error: "serviceRequested is required and must be 300 characters or fewer." };
+  const callOutcome = String(payload.callOutcome || "Not specified").trim().slice(0, 200);
+  const callSummary = String(payload.callSummary || "No call summary provided.").trim().slice(0, 2000);
+  return {
+    firstName: nameParts.slice(0, -1).join(" "),
+    lastName: nameParts[nameParts.length - 1],
+    phone: phone || null,
+    email: email || null,
+    serviceRequested,
+    callOutcome,
+    callSummary,
+    externalCallId: String(payload.externalCallId || "").trim()
+  };
+}
+
+async function findJobberClient(accessToken, lead) {
+  const search = async (term, field) => {
+    const result = await jobberGraphQL(accessToken, `
+      query FindCallLeadCustomer($term: String!) {
+        clients(first: 10, searchTerm: $term, searchFields: [${field}]) {
+          nodes { id firstName lastName phone email defaultPhones defaultEmails jobberWebUri }
+        }
+      }
+    `, { term });
+    if (result.errors?.length) throw new Error("Jobber customer lookup failed.");
+    return result.data?.clients?.nodes || [];
+  };
+
+  if (lead.phone) {
+    const clients = await search(lead.phone, "PHONES");
+    const match = clients.find(client =>
+      [client.phone, ...(client.defaultPhones || [])].some(value => normalizePhoneForMatch(value) === normalizePhoneForMatch(lead.phone))
+    );
+    if (match) return { client: match, matchedBy: "phone" };
+  }
+  if (lead.email) {
+    const clients = await search(lead.email, "EMAILS");
+    const match = clients.find(client =>
+      [client.email, ...(client.defaultEmails || [])].some(value => String(value || "").trim().toLowerCase() === lead.email)
+    );
+    if (match) return { client: match, matchedBy: "email" };
+  }
+  return null;
+}
+
+function normalizePhoneForMatch(value) {
+  return String(value || "").replace(/\\D/g, "");
+}
 
 function requireConfig(env, names) {
   const missing = names.filter(name => !env[name]);
