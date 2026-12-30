@@ -116,6 +116,7 @@ export default {
               types {
                 name
                 kind
+                enumValues { name }
                 inputFields {
                   name
                   type { kind name ofType { kind name ofType { kind name ofType { kind name } } } }
@@ -148,27 +149,42 @@ export default {
         };
         [...queryFields, ...mutationFields].forEach(field => field.args.forEach(arg => collectNames(arg.type)));
         const queue = [...referenced];
+        const visited = new Set();
+        const typeLabel = (type) => {
+          if (!type) return "Unknown";
+          if (type.kind === "NON_NULL") return `${typeLabel(type.ofType)}!`;
+          if (type.kind === "LIST") return `[${typeLabel(type.ofType)}]`;
+          return type.name || "Unknown";
+        };
         const inputTypes = [];
         while (queue.length) {
           const typeName = queue.shift();
+          if (visited.has(typeName)) continue;
+          visited.add(typeName);
           const type = typeMap.get(typeName);
-          if (!type || type.kind !== "INPUT_OBJECT") continue;
-          inputTypes.push({ name: type.name, fields: type.inputFields });
+          if (!type || !["INPUT_OBJECT", "ENUM"].includes(type.kind)) continue;
+          inputTypes.push({
+            name: type.name,
+            kind: type.kind,
+            fields: (type.inputFields || []).map(field => ({ name: field.name, type: typeLabel(field.type) })),
+            enumValues: (type.enumValues || []).map(value => value.name)
+          });
           for (const field of type.inputFields || []) {
-            const before = referenced.size;
             collectNames(field.type);
-            if (referenced.size > before) {
-              for (const name of referenced) {
-                if (!queue.includes(name) && !inputTypes.some(item => item.name === name)) queue.push(name);
-              }
+            for (const name of referenced) {
+              if (!visited.has(name) && !queue.includes(name)) queue.push(name);
             }
           }
         }
+        const summarizeRootFields = fields => fields.map(field => ({
+          name: field.name,
+          args: field.args.map(arg => ({ name: arg.name, type: typeLabel(arg.type) }))
+        }));
         return json({
           checked: true,
           schemaAvailable: true,
-          queryFields,
-          mutationFields,
+          queryFields: summarizeRootFields(queryFields),
+          mutationFields: summarizeRootFields(mutationFields),
           inputTypes
         });
       }
