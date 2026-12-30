@@ -56,6 +56,10 @@ Configure the Jobber app with:
 
 The callback URL in the Worker source must exactly match the URL registered in Jobber.
 
+## Deployment
+
+Cloudflare Workers Builds is connected to this repository's `main` branch and deploys with `npx wrangler deploy`.
+
 ## Connect and verify
 
 1. Deploy the Worker with the KV binding and all four variables/secrets configured.
